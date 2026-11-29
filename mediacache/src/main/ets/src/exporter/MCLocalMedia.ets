@@ -33,7 +33,6 @@ export class MCLocalMedia extends MCReadwriteReference<MCLocalMedia> implements 
 
   readonly id: string;
   readonly mediaKind: MCMediaKind;
-  get metadataReady(): boolean { return true; }
   get contentType(): string { return this.mMetadata.contentType; }
   get totalLength(): number { return this.mMetadata.totalLength; }
   get byteRangeAccessSupported(): boolean { return this.mMetadata.byteRangeAccessSupported; }

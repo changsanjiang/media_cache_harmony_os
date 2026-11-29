@@ -10,7 +10,6 @@ import { MCCopyFileConflictStrategy } from "./MCCopyFileConflictStrategy";
 export interface IMCMedia extends IMCReadwriteReference<IMCMedia> {
   readonly id: string;
   readonly mediaKind: MCMediaKind;
-  readonly metadataReady: boolean;
   readonly contentType: string | undefined; // mime type;
   readonly totalLength: number; // 未知整包时为 Number.MAX_SAFE_INTEGER，commit 后为实长;
   readonly byteRangeAccessSupported: boolean; // probe 结果；Remote 206 校验用;

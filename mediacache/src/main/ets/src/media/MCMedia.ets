@@ -66,9 +66,6 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
   get abortSignal(): MCAbortSignal {
     return this.mAbortSignal;
   }
-  get metadataReady(): boolean {
-    return this.mMetadata !== undefined;
-  }
   get contentType(): string | undefined {
     return this.mMetadata?.contentType;
   }
