@@ -361,10 +361,14 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
     MCLogger.debug(MCLogModule.MCMedia, () => `[mediaId: ${this.id}]: Read range parsed as: ${JSON.stringify(readRange)}`);
 
     while (curNode) {
-      const content = curNode.longestContent!;
+      // 获取当前长度最长的内容
+      const content = curNode.longestContent!; // 每个节点中都包含至少一个内容;
+      // 可读取的范围
       const readableRange = new MCRange(content.contentOffset, content.length);
       const intersection = readRange.intersection(readableRange);
+      // 如果存在交集
       if ( intersection ) {
+        // 获取左侧未下载的部分
         if ( intersection.location > readRange.location ) {
           const leftRange = new MCRange(readRange.location, intersection.location - readRange.location);
           const leftRequest = new MCDownloadRequest(url, proxyRequest.headers);
@@ -380,6 +384,7 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
       curNode = curNode.next;
     }
 
+    // 剩余未下载的部分;
     if (readRange.length !== 0) {
       const request = new MCDownloadRequest(url, proxyRequest.headers);
       request.setHeader('range', toRequestRange(readRange).toRangeHeader());
