@@ -213,14 +213,7 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
   }
 
   fetch(request: IMCDataRequest, clientId: number, signal?: MCAbortSignal): Promise<IMCDataResponse> {
-    const method = request.method ?? 'GET';
-
-    return this.probe(request, signal).then((metadata) => {
-      if (method === 'HEAD') {
-        return this.buildHeadOnlyResponse(request, metadata);
-      }
-      return this.resolve(request, clientId, signal);
-    }).catch((error: Error) => {
+    return this.probe(request, signal).then(() => this.resolve(request, clientId, signal)).catch((error: Error) => {
       if ( !(error instanceof MCDataResponseError) ) {
         throw error;
       }
@@ -275,68 +268,6 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
     return undefined;
   }
 
-  /** HEAD：与 GET 相同的数据响应形状，但 `contentLoaders` 为空。 */
-  private buildHeadOnlyResponse(proxyRequest: IMCDataRequest, metadata: IMCMediaMetadata): IMCDataResponse {
-    return this.composeDataResponse(metadata, proxyRequest.headers?.['range'], []);
-  }
-
-  /** 按元数据与 Range 组装 `IMCDataResponse`（GET/HEAD 共用）。 */
-  private composeDataResponse(
-    metadata: IMCMediaMetadata,
-    requestRangeHeader: string | undefined,
-    contentLoaders: IMCMediaContentLoader[]
-  ): IMCDataResponse {
-    const contentType = metadata.contentType;
-    const totalLength = metadata.totalLength;
-
-    if (metadata.byteRangeAccessSupported && metadata.totalLength > 0) {
-      const contentRange = requestRangeHeader
-        ? parseRequestRange(requestRangeHeader).toRange(totalLength)
-        : new MCRange(0, totalLength);
-
-      if (requestRangeHeader) {
-        const response: IMCDataPartialContentResponse = {
-          statusCode: 206,
-          contentType: contentType,
-          contentRange: contentRange,
-          totalLength: totalLength,
-          contentLoaders: contentLoaders
-        };
-        return response;
-      }
-
-      const response: IMCDataOkResponse = {
-        statusCode: 200,
-        contentType: contentType,
-        contentLength: totalLength,
-        byteRangeAccessSupported: true,
-        contentLoaders: contentLoaders
-      };
-      return response;
-    }
-
-    if (metadata.totalLength === 0) {
-      const response: IMCDataOkResponse = {
-        statusCode: 200,
-        contentType: contentType,
-        contentLength: 0,
-        contentLoaders: contentLoaders
-      };
-      return response;
-    }
-
-    const contentLength = metadata.totalLength !== Number.MAX_SAFE_INTEGER ? metadata.totalLength : undefined;
-    const response: IMCDataOkResponse = {
-      statusCode: 200,
-      contentType: contentType,
-      contentLength: contentLength,
-      chunked: contentLength === undefined,
-      byteRangeAccessSupported: metadata.byteRangeAccessSupported,
-      contentLoaders: contentLoaders
-    };
-    return response;
-  }
-
   private async resolve(proxyRequest: IMCDataRequest, clientId: number, signal?: MCAbortSignal): Promise<IMCDataResponse> {
     if ( this.mRestructurePromise ) {
       await this.mRestructurePromise;
@@ -351,62 +282,123 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
     const metadata = this.mMetadata!;
     const contentType = metadata.contentType;
     const totalLength = metadata.totalLength;
+
+    // 如果是空文件
+    if ( metadata.totalLength === 0 ) {
+      const response: IMCDataOkResponse = {
+        statusCode: 200,
+        contentType: contentType,
+        contentLength: 0,
+        contentLoaders: []
+      };
+      return response;
+    }
+
+    const needsLoaders = (proxyRequest.method ?? 'GET') !== 'HEAD';
+    let contentLoaders: IMCMediaContentLoader[] = [];
+
+    // 如果不支持范围请求，则下载整个文件
+    // 无视请求 Range 头
+    if ( !metadata.byteRangeAccessSupported ) {
+      if ( needsLoaders ) {
+        contentLoaders = this.buildWholeBodyContentLoaders(url, proxyRequest, clientId);
+      }
+
+      const contentLength = metadata.totalLength !== Number.MAX_SAFE_INTEGER ? metadata.totalLength : undefined;
+      const response: IMCDataOkResponse = {
+        statusCode: 200,
+        contentType: contentType,
+        contentLength: contentLength,
+        chunked: contentLength === undefined,
+        byteRangeAccessSupported: metadata.byteRangeAccessSupported,
+        contentLoaders: contentLoaders
+      };
+      return response;
+    }
+
+    // 如果支持范围请求
+    const requestRangeHeader = proxyRequest.headers?.['range'];
+    const contentRange = requestRangeHeader ? parseRequestRange(requestRangeHeader).toRange(totalLength) : new MCRange(0, totalLength);
+
+    if ( needsLoaders ) {
+      contentLoaders = this.buildRangeContentLoaders(url, proxyRequest, clientId, contentRange);
+    }
+
+    // 206
+    if ( requestRangeHeader ) {
+      const response: IMCDataPartialContentResponse = {
+        statusCode: 206,
+        contentType: contentType,
+        contentRange: contentRange,
+        totalLength: totalLength,
+        contentLoaders: contentLoaders
+      };
+      return response;
+    }
+
+    // 200
+    const response: IMCDataOkResponse = {
+      statusCode: 200,
+      contentType: contentType,
+      contentLength: totalLength,
+      byteRangeAccessSupported: true,
+      contentLoaders: contentLoaders
+    };
+    return response;
+  }
+
+  /** 支持 Range 的媒体：按缓存节点与请求区间拼装 Local / Remote Loader。 */
+  private buildRangeContentLoaders(
+    url: string,
+    proxyRequest: IMCDataRequest,
+    clientId: number,
+    contentRange: MCRange,
+  ): IMCMediaContentLoader[] {
     const contentLoaders: IMCMediaContentLoader[] = [];
-    if (metadata.byteRangeAccessSupported && metadata.totalLength > 0) {
-      const requestRangeHeader = proxyRequest.headers?.['range'];
-      const contentRange = requestRangeHeader ? parseRequestRange(requestRangeHeader).toRange(totalLength) : new MCRange(0, totalLength);
+    let readRange = new MCRange(contentRange.location, contentRange.length);
+    let curNode: IMCMediaContentNode | undefined = this.mNodeList.findClosestLeftNode(readRange.location) ?? this.mNodeList.head;
 
-      let readRange = new MCRange(contentRange.location, contentRange.length);
-      let curNode: IMCMediaContentNode | undefined = this.mNodeList.findClosestLeftNode(readRange.location) ?? this.mNodeList.head;
+    MCLogger.debug(MCLogModule.MCMedia, () => `[mediaId: ${this.id}]: Read range parsed as: ${JSON.stringify(readRange)}`);
 
-      MCLogger.debug(MCLogModule.MCMedia, () => `[mediaId: ${this.id}]: Read range parsed as: ${JSON.stringify(readRange)}`);
-
-      while (curNode) {
-        // 获取当前长度最长的内容
-        const content = curNode.longestContent!; // 每个节点中都包含至少一个内容;
-        // 可读取的范围
-        const readableRange = new MCRange(content.contentOffset, content.length);
-        const intersection = readRange.intersection(readableRange);
-        // 如果存在交集
-        if ( intersection ) {
-          // 获取左侧未下载的部分
-          if ( intersection.location > readRange.location ) {
-            const leftRange = new MCRange(readRange.location, intersection.location - readRange.location);
-            const leftRequest = new MCDownloadRequest(url, proxyRequest.headers);
-            leftRequest.setHeader('range', toRequestRange(leftRange).toRangeHeader());
-            contentLoaders.push(new MCMediaRemoteContentLoader(clientId, contentLoaders.length, this, leftRequest));
-          }
-          contentLoaders.push(new MCMediaLocalContentLoader(clientId, contentLoaders.length, content, intersection));
-          readRange = new MCRange(intersection.max, readRange.max - intersection.max);
+    while (curNode) {
+      const content = curNode.longestContent!;
+      const readableRange = new MCRange(content.contentOffset, content.length);
+      const intersection = readRange.intersection(readableRange);
+      if ( intersection ) {
+        if ( intersection.location > readRange.location ) {
+          const leftRange = new MCRange(readRange.location, intersection.location - readRange.location);
+          const leftRequest = new MCDownloadRequest(url, proxyRequest.headers);
+          leftRequest.setHeader('range', toRequestRange(leftRange).toRangeHeader());
+          contentLoaders.push(new MCMediaRemoteContentLoader(clientId, contentLoaders.length, this, leftRequest));
         }
-        if ( readRange.length === 0 || readableRange.location > readRange.max ) {
-          break;
-        }
-        curNode = curNode.next;
+        contentLoaders.push(new MCMediaLocalContentLoader(clientId, contentLoaders.length, content, intersection));
+        readRange = new MCRange(intersection.max, readRange.max - intersection.max);
       }
-
-      // 剩余未下载的部分;
-      if (readRange.length !== 0) {
-        const request = new MCDownloadRequest(url, proxyRequest.headers);
-        request.setHeader('range', toRequestRange(readRange).toRangeHeader());
-        contentLoaders.push(new MCMediaRemoteContentLoader(clientId, contentLoaders.length, this,request));
+      if ( readRange.length === 0 || readableRange.location > readRange.max ) {
+        break;
       }
-
-      return this.composeDataResponse(metadata, requestRangeHeader, contentLoaders);
+      curNode = curNode.next;
     }
-    else if (metadata.totalLength === 0) { // empty content;
-      return this.composeDataResponse(metadata, undefined, contentLoaders);
-    }
-    else {
-      if ( !this.mContentTransformer ) {
-        contentLoaders.push(new MCMediaRemoteContentLoader(clientId, contentLoaders.length, this, new MCDownloadRequest(url, proxyRequest.headers)));
-      }
-      else {
-        contentLoaders.push(new MCMediaTransformContentLoader(clientId, contentLoaders.length, this, new MCDownloadRequest(url, proxyRequest.headers)));
-      }
 
-      return this.composeDataResponse(metadata, undefined, contentLoaders);
+    if (readRange.length !== 0) {
+      const request = new MCDownloadRequest(url, proxyRequest.headers);
+      request.setHeader('range', toRequestRange(readRange).toRangeHeader());
+      contentLoaders.push(new MCMediaRemoteContentLoader(clientId, contentLoaders.length, this, request));
     }
+    return contentLoaders;
+  }
+
+  /** 整包拉取（无 Range 分片）：单个 Remote 或 Transform Loader。 */
+  private buildWholeBodyContentLoaders(
+    url: string,
+    proxyRequest: IMCDataRequest,
+    clientId: number,
+  ): IMCMediaContentLoader[] {
+    const downloadRequest = new MCDownloadRequest(url, proxyRequest.headers);
+    if ( !this.mContentTransformer ) {
+      return [new MCMediaRemoteContentLoader(clientId, 0, this, downloadRequest)];
+    }
+    return [new MCMediaTransformContentLoader(clientId, 0, this, downloadRequest)];
   }
 
   async copyFiles(

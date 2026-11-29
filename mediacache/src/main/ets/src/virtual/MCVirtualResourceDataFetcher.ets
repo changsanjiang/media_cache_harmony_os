@@ -313,7 +313,6 @@ export class MCVirtualResourceDataFetcher implements IMCDataFetcher {
         'VIRTUAL',
         0,
         bufRes.buffer,
-        false,
       );
       return content;
     }
