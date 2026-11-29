@@ -10,13 +10,15 @@ import { MCMedia } from "./MCMedia";
 import { MCMediaContentLoader } from "./MCMediaContentLoader";
 import MCConfigs from "../utils/MCConfigs";
 
-/** 下载全部数据, 通过 media.applyContentTransform 改写后写入到 content 中; */
+/** 整包 200 下载后经 applyContentTransform 改写再落盘；commit 前 abort 会 discardContent。 */
 export class MCMediaTransformContentLoader extends MCMediaContentLoader {
   private mMedia: MCMedia;
   private mRequest: MCDownloadRequest;
   private mDownloadAbortController?: MCAbortController = undefined;
   private mContent?: IMCMediaContent = undefined;
   private mWriter?: IMCMediaContentWriter = undefined;
+  private mCommitRequired = false;
+  private mCommitted = false;
 
   constructor(clientId: number, loaderId: number, media: MCMedia, request: MCDownloadRequest) {
     super(clientId, loaderId);
@@ -65,7 +67,9 @@ export class MCMediaTransformContentLoader extends MCMediaContentLoader {
         throw new Error(`Expected 200 status code, but got ${res.statusCode}`)
       }
 
-      this.mContent = await this.mMedia.createContentAt(0, true);
+      this.mContent = await this.mMedia.createContentAt(0);
+      this.mCommitRequired = true;
+      this.mCommitted = false;
       if ( this.isAborted ) {
         throw new Error(`Loader aborted after content creation`);
       }
@@ -82,16 +86,16 @@ export class MCMediaTransformContentLoader extends MCMediaContentLoader {
         throw new Error(`Loader aborted after writing data`);
       }
 
-      // copy temp content;
-      await this.mMedia.finalize(this.mContent); // 临时内容下载完成, 交付转为正式内容;
+      await this.mMedia.commitContent(this.mContent);
+      this.mCommitted = true;
       if ( this.isAborted ) {
-        throw new Error(`Loader aborted after copying temporary content`);
+        throw new Error(`Loader aborted after committing content`);
       }
-      MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Temporary content finalized and stored for URL: ${this.mRequest.url}`);
+      MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Content committed for URL: ${this.mRequest.url}`);
 
       // content ready to read
       const range = new MCRange(this.mContent.contentOffset, this.mContent.length);
-      this.onPrepared(this.mContent, range); // 临时内容下载完成, 通知父类 contentReady;
+      this.onPrepared(this.mContent, range);
     }
     catch (error) {
       MCLogger.error(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Error during onComplete for URL: ${this.mRequest.url} - ${error.message}. Stack trace: ${error.stack}`);
@@ -126,14 +130,14 @@ export class MCMediaTransformContentLoader extends MCMediaContentLoader {
         MCLogger.warn(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Error closing writer for request: ${this.mRequest.url} - ${(error as Error).message}. Stack trace: ${error.stack}`);
       }
 
-      if ( content.isTemp ) {
-        MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Destroying temporary content`);
+      if ( this.mCommitRequired && !this.mCommitted ) {
+        MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Discarding uncommitted content`);
         try {
-          await this.mMedia.destroy(content);
-          MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Temporary content destroyed successfully`);
+          await this.mMedia.discardContent(content);
+          MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Uncommitted content discarded successfully`);
         }
         catch (error) {
-          MCLogger.warn(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Error destroying temporary content for request: ${this.mRequest.url} - ${(error as Error).message}. Stack trace: ${error.stack}`);
+          MCLogger.warn(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Transform] Error discarding content for request: ${this.mRequest.url} - ${(error as Error).message}. Stack trace: ${error.stack}`);
         }
       }
     }

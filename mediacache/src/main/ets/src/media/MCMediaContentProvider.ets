@@ -18,7 +18,7 @@ export interface IMCMediaContentProvider {
   loadContents(): Promise<IMCMediaContent[] | undefined>;
 
   /** 创建内容块; */
-  createContent(contentOffset: number, temp: boolean): IMCMediaContent;
+  createContent(contentOffset: number): IMCMediaContent;
 
   /** 复制元数据文件; */
   copyMetadataFile(destPath: string, conflictStrategy?: MCCopyFileConflictStrategy): Promise<void>;
@@ -140,12 +140,12 @@ export class MCMediaContentProvider implements IMCMediaContentProvider {
     })) : undefined;
   }
 
-  createContent(contentOffset: number, temp: boolean = false): IMCMediaContent {
+  createContent(contentOffset: number): IMCMediaContent {
     const sequence = this.mContentFileSequence + 1;
     this.mContentFileSequence = sequence;
     const fileName = this.resolveContentFileName(contentOffset, sequence);
     const filePath = `${this.mDir}/${fileName}`;
-    const content = new MCMediaContent(this.mMediaId, contentOffset, filePath, 0, temp);
+    const content = new MCMediaContent(this.mMediaId, contentOffset, filePath, 0);
     return content;
   }
 

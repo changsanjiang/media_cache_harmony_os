@@ -8,18 +8,16 @@ export class MCMediaBufferContent implements IMCMediaContent {
   private mMediaId: string;
   private mContentOffset: number;
   private mBufferHolder: Holder;
-  private mTemp: boolean;
   private mDataWrittenCallback?: (content: IMCMediaContent) => void = undefined;
   private mLength: number;
   private mDestroyed = false;
   private mWriter?: IMCMediaContentWriter = undefined;
 
-  constructor(mediaId: string, contentOffset: number, buffer?: ArrayBuffer, isTemp?: boolean) {
+  constructor(mediaId: string, contentOffset: number, buffer?: ArrayBuffer) {
     this.mMediaId = mediaId;
     this.mContentOffset = contentOffset;
     this.mBufferHolder = { buffer: buffer };
     this.mLength = buffer?.byteLength ?? 0;
-    this.mTemp = isTemp ?? false;
   }
 
   get mediaId(): string {
@@ -32,10 +30,6 @@ export class MCMediaBufferContent implements IMCMediaContent {
 
   get length(): number {
     return this.mLength;
-  }
-
-  get isTemp(): Boolean {
-    return this.mTemp;
   }
 
   get isDestroyed(): boolean {
@@ -68,14 +62,6 @@ export class MCMediaBufferContent implements IMCMediaContent {
     this.mWriter = new MCMediaBufferContentWriter(this);
     MCLogger.debug(MCLogModule.MCMediaContent, () => `[media: ${this.mediaId}, offset: ${this.contentOffset}] Writer created for content.`);
     return this.mWriter;
-  }
-
-  get hasWriter(): boolean {
-    return this.mWriter == undefined || this.mWriter.isClosed;
-  }
-
-  finalize(): void {
-    this.mTemp = false;
   }
 
   async destroy(): Promise<void> {

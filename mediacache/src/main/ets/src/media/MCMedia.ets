@@ -7,7 +7,7 @@ import { MCMediaContentNodeList } from './MCMediaContentNodeList';
 import { IMCMediaContentNode } from '../defines/IMCMediaContentNode';
 import { MCRange } from '../utils/MCRange';
 import { IMCMediaMetadata } from '../defines/IMCMediaMetadata';
-import { generateResponseContentRange, parseResponseContentRange } from '../defines/IMCHttpResponseContentRange';
+import { parseResponseContentRange } from '../defines/IMCHttpResponseContentRange';
 import { MCDownloadResponseHeaders } from '../utils/MCDownloadResponseHeaders';
 import { MCProxyURLUtils } from '../utils/MCProxyURLUtils';
 import { MCMediaRemoteContentLoader } from './MCMediaRemoteContentLoader';
@@ -74,6 +74,9 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
   }
   get totalLength(): number {
     return this.mMetadata?.totalLength ?? 0;
+  }
+  get byteRangeAccessSupported(): boolean {
+    return this.mMetadata?.byteRangeAccessSupported ?? false;
   }
   get isAssembled(): boolean {
     return this.mAssembled;
@@ -490,59 +493,13 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
     return finalContent;
   }
 
-  // 解析内容范围
-  // 如果是 206 请求, response 必须指定 content-range 字段;
-  // 如果是 200 请求: 依赖于 content-length 字段, 有些服务器可能不返回这个字段;
-  //
-  // 200 或 206 => {start, length};
-  // 当 200 请求的响应未指定 content-length 字段时返回 {0, Number.MAX_SAFE_INTEGER}
-  parseContentRange(request: MCDownloadRequest, responseHeaders: MCDownloadResponseHeaders): MCRange {
-    try {
-      const requestRangeHeader = request.rangeHeader;
-      const requestRange = requestRangeHeader ? parseRequestRange(requestRangeHeader) : undefined;
-      if ( requestRange ) {
-        if ( !this.mMetadata!.byteRangeAccessSupported ) {
-          throw new Error(`Byte range access is not supported for the requested content. Request range: ${JSON.stringify(requestRange)}, Metadata: ${JSON.stringify(this.mMetadata)}`);
-        }
-
-        const contentType = responseHeaders['content-type'];
-        if ( contentType && contentType != this.mMetadata?.contentType ) {
-          throw new Error(`Invalid server response: Mismatched content type. Expected: ${this.mMetadata?.contentType}, Actual: ${contentType}, Request: ${JSON.stringify(request)}, Metadata: ${JSON.stringify(this.mMetadata)}`);
-        }
-
-        const contentRangeHeader = responseHeaders['content-range'];
-        if ( contentRangeHeader === undefined ) {
-          throw new Error(`Response headers missing 'content-range' for the given request. Request: ${JSON.stringify(request)}, Response Headers: ${JSON.stringify(responseHeaders)}`);
-        }
-
-        const contentRange = parseResponseContentRange(contentRangeHeader);
-        const requestContentRange = generateResponseContentRange(requestRange, this.mMetadata!.totalLength);
-
-        // 确保服务器返回的 range 与请求时一致;
-        if ( requestContentRange.rangeStart !== contentRange.rangeStart ||
-             requestContentRange.rangeEnd !== contentRange.rangeEnd ||
-             requestContentRange.size !== contentRange.size ) {
-          throw new Error(`Invalid server response: Mismatched content range. Expected: ${JSON.stringify(requestContentRange)}, Actual: ${JSON.stringify(contentRange)}, Request: ${JSON.stringify(request)}, Metadata: ${JSON.stringify(this.mMetadata)}`);
-        }
-        return new MCRange(contentRange.rangeStart, contentRange.rangeEnd + 1 - contentRange.rangeStart);
-      }
-      return new MCRange(0, this.mMetadata!.totalLength);
-    }
-    catch (error) {
-      throw error as Error;
-    }
-  }
-  // 当范围是 {0, Number.MAX_SAFE_INTEGER} 返回临时 content; 下载完成后通过 copyTempContent 保存到正式目录;
-  createContentByRange(range: MCRange): Promise<IMCMediaContent> {
-    return this.createContentAt(range.location, range.length === Number.MAX_SAFE_INTEGER);
-  }
-  // 当范围是 {0, Number.MAX_SAFE_INTEGER} 需要创建临时 content; 下载完成后通过 copyTempContent 保存到正式目录;
-  async createContentAt(offset: number, isTemp: boolean): Promise<IMCMediaContent> {
+  /** 在 offset 处新建缓存片并挂入 NodeList（远端/Transform 写入入口）。 */
+  async createContentAt(offset: number): Promise<IMCMediaContent> {
     if ( this.mRestructurePromise ) {
       await this.mRestructurePromise;
     }
 
-    const content = this.mContentProvider!.createContent(offset, isTemp);
+    const content = this.mContentProvider!.createContent(offset);
     this.mNodeList.upsertToNode(offset, content);
     return content;
   }
@@ -553,27 +510,27 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
     return this.mContentTransformer!(requestUrl, currentUrl, contentData);
   }
 
-  /** 销毁临时内容; */
-  async destroy(content: IMCMediaContent): Promise<void> {
-    if ( content.isTemp ) {
-      await content.destroy();
-      const node = this.mNodeList.getNodeBy(content.contentOffset);
-      node?.removeContent(content);
-    }
+  /** 未提交的缓存片：删除文件并从节点列表移除。 */
+  async discardContent(content: IMCMediaContent): Promise<void> {
+    await content.destroy();
+    const node = this.mNodeList.getNodeBy(content.contentOffset);
+    node?.removeContent(content);
   }
 
-  /** 交付最终内容; 临时内容转为正式内容; */
-  async finalize(content: IMCMediaContent): Promise<void> {
-    if ( content.isTemp ) {
-      content.finalize();
-      const metadata: IMCMediaMetadata = {
-        contentType: this.mMetadata!.contentType,
-        totalLength: content.length,
-        byteRangeAccessSupported: true,
-      };
-      this.mMetadata = metadata;
-      this.mMetadataFileSize = await this.mContentProvider.saveMetadata(metadata);
+  /** 整包下载或 Transform 完成后提交元数据（真实 totalLength）。 */
+  async commitContent(content: IMCMediaContent): Promise<void> {
+    const metadata = this.mMetadata;
+    if ( metadata && metadata.totalLength !== Number.MAX_SAFE_INTEGER && metadata.totalLength === content.length ) {
+      return;
     }
+
+    const nextMetadata: IMCMediaMetadata = {
+      contentType: metadata!.contentType,
+      totalLength: content.length,
+      byteRangeAccessSupported: true,
+    };
+    this.mMetadata = nextMetadata;
+    this.mMetadataFileSize = await this.mContentProvider.saveMetadata(nextMetadata);
   }
 
   protected getInstance(): MCMedia {
@@ -622,10 +579,6 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
 
           const writerContent = curNode.longestContent;
           const readerContent = nextNode.longestContent;
-
-          if ( writerContent?.isTemp ) {
-            throw new Error(`Attempted to write data into a temporary content file. MediaId: ${this.id}, Writer: ${JSON.stringify(writerContent)}, Reader: ${JSON.stringify(readerContent)}`);
-          }
 
           if ( writerContent && readerContent ) {
             const isMerged = await this.mergeData(writerContent, readerContent, buffer);
@@ -837,11 +790,4 @@ export class MCMedia extends MCReadwriteReference<MCMedia> implements IMCMedia {
       throw signal.reason as Error;
     }
   }
-
-  // private printDebugInfo() {
-  //   setTimeout(() => {
-  //     console.log(`AAAA: media.readwriteCount=${this.readwriteCount}`);
-  //     this.printDebugInfo();
-  //   }, 10000);
-  // }
 }

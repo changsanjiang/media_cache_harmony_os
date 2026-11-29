@@ -13,27 +13,23 @@ export class MCMediaContent implements IMCMediaContent {
   private mDestroyed = false;
   private mWriter?: MCMediaContentWriter = undefined;
   private mDataWrittenCallback?: (content: IMCMediaContent) => void = undefined;
-  private mTemp = false; // 是否是临时内容
   private mAbortController = new MCAbortController();
 
   /// mediaId: 媒体id;
   /// contentOffset: 内容在媒体中的偏移量;
   /// filePath: 内容文件路径;
   /// length: 文件大小;
-  /// isTemp: 是否是临时内容;
-  constructor(mediaId: string, contentOffset: number, filePath: string, length: number = 0, isTemp: boolean = false) {
+  constructor(mediaId: string, contentOffset: number, filePath: string, length: number = 0) {
     this.mediaId = mediaId;
     this.contentOffset = contentOffset;
     this.filePath = filePath;
-    this.mTemp = isTemp;
     if (length > 0) {
       this.mLength = length;
     }
 
     MCLogger.debug(MCLogModule.MCMediaContent, () => `[media: ${this.mediaId}, offset: ${this.contentOffset}] Instance created: {
       "filePath": "${this.filePath}",
-      "length": ${this.mLength},
-      "isTemp": ${this.mTemp}
+      "length": ${this.mLength}
     }`);
   }
 
@@ -43,10 +39,6 @@ export class MCMediaContent implements IMCMediaContent {
 
   get length(): number {
     return this.mLength;
-  }
-
-  get isTemp(): boolean {
-    return this.mTemp;
   }
 
   get isDestroyed(): boolean {
@@ -81,14 +73,6 @@ export class MCMediaContent implements IMCMediaContent {
 
     MCLogger.debug(MCLogModule.MCMediaContent, () => `[media: ${this.mediaId}, offset: ${this.contentOffset}] Writer created for content.`);
     return this.mWriter;
-  }
-
-  get hasWriter(): boolean {
-    return this.mWriter == undefined || this.mWriter.isClosed;
-  }
-
-  finalize(): void {
-    this.mTemp = false;
   }
 
   async copyFile(destPath: string, conflictStrategy?: MCCopyFileConflictStrategy | undefined): Promise<void> {

@@ -36,6 +36,7 @@ export class MCLocalMedia extends MCReadwriteReference<MCLocalMedia> implements 
   get metadataReady(): boolean { return true; }
   get contentType(): string { return this.mMetadata.contentType; }
   get totalLength(): number { return this.mMetadata.totalLength; }
+  get byteRangeAccessSupported(): boolean { return this.mMetadata.byteRangeAccessSupported; }
   get isAssembled(): boolean { return true; }
   get completeness(): Promise<number> { return Promise.resolve(1.0); }
   get currentCachedSize(): number { return this.mMetadata.totalLength; }

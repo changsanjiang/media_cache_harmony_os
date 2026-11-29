@@ -12,7 +12,8 @@ export interface IMCMedia extends IMCReadwriteReference<IMCMedia> {
   readonly mediaKind: MCMediaKind;
   readonly metadataReady: boolean;
   readonly contentType: string | undefined; // mime type;
-  readonly totalLength: number;
+  readonly totalLength: number; // 未知整包时为 Number.MAX_SAFE_INTEGER，commit 后为实长;
+  readonly byteRangeAccessSupported: boolean; // probe 结果；Remote 206 校验用;
 
   readonly isAssembled: boolean;
   readonly completeness: Promise<number>; // 完成度; [0, 1];

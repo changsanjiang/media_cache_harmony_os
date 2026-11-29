@@ -67,7 +67,6 @@ function testEnum() {
 }
 
 class TestMCMediaContent implements IMCMediaContent {
-  isTemp = false;
   contentOffset = 0;
   length = 0;
 

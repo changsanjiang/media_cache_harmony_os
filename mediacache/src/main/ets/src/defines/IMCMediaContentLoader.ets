@@ -1,24 +1,7 @@
 import { MCRange } from "../utils/MCRange";
 import { MCMediaContentLoaderState } from "./MCMediaContentLoaderState";
 
-/** 数据加载器; */
-
-// /** 推模式; 目前发现内部的 while 太占用 cpu 了, 外部不能够灵活控制; */
-// export interface IMCMediaContentLoader {
-//   prepare(): Promise<void>;
-//   abort(error?: Error): Promise<void>; // 取消加载;
-//
-//   on(event: 'dataLoad', callback: (loader: IMCMediaContentLoader, offset: number, data: ArrayBuffer) => void | Promise<void>): void;
-//   off(event: 'dataLoad'): void;
-//
-//   on(event: 'dataEnd', callback: (loader: IMCMediaContentLoader) => void): void;
-//   off(event: 'dataEnd'): void;
-//
-//   on(event: 'aborted', callback: (loader: IMCMediaContentLoader, error?: Error) => void): void;
-//   off(event: 'aborted'): void;
-// }
-
-/** 拉模式; 外部可主动调用 read 或 seek 进行灵活操作; */
+/** 数据加载器; 拉模式：外部可主动调用 read 或 seek。 */
 export interface IMCMediaContentLoader {
   /** 当前状态; */
   readonly state: MCMediaContentLoaderState;

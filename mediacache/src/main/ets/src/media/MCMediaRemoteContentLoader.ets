@@ -7,17 +7,26 @@ import { MCDownloadResponseHeaders } from "../utils/MCDownloadResponseHeaders";
 import MCLogger from "../utils/MCLogger";
 import { MCRange } from "../utils/MCRange";
 import { BusinessError } from "@kit.BasicServicesKit";
+import { generateResponseContentRange, parseResponseContentRange } from "../defines/IMCHttpResponseContentRange";
+import { parseRequestRange } from "../defines/IMCHttpRequestRange";
 import { MCMedia } from "./MCMedia";
 import { MCMediaContentLoader } from "./MCMediaContentLoader";
 import MCConfigs from "../utils/MCConfigs";
 
-/** 从远端拉取内容（支持 Range），写入 cache。 */
+/**
+ * 从远端拉取内容（支持 Range）并写入 cache。
+ * 整包且 probe 后总长未知时须在下载结束后 commitContent；abort 未 commit 时 discardContent。
+ */
 export class MCMediaRemoteContentLoader extends MCMediaContentLoader {
   private mMedia: MCMedia;
   private mRequest: MCDownloadRequest;
   private mDownloadAbortController?: MCAbortController = undefined;
   private mContent?: IMCMediaContent = undefined;
   private mWriter?: IMCMediaContentWriter = undefined;
+  /** 整包下载且 media.totalLength 为 MAX：结束前须 commit，否则 onClear 丢弃文件。 */
+  private mCommitRequired = false;
+  /** commitContent 成功后为 true，避免 abort 误删已提交内容。 */
+  private mCommitted = false;
   private mSerialPromise = Promise.resolve();
   private mLastHeaders: MCDownloadResponseHeaders | undefined = undefined;
 
@@ -72,34 +81,23 @@ export class MCMediaRemoteContentLoader extends MCMediaContentLoader {
         }
 
         try {
-          // MCDownloadRequest 请求由 media 创建; 当其中包含范围字段时, 说明服务器必定支持范围请求;
-          //
-          //
-          // 解析内容范围
-          // 如果是 206 请求, response 必须指定 content-range 字段;
-          // 如果是 200 请求: 依赖于 content-length 字段, 有些服务器可能不返回这个字段;
-          //
-          // 200 或 206 => {start, length};
-          // 当 200 请求的响应未指定 content-length 字段时返回 {0, Number.MAX_SAFE_INTEGER}
-          const contentRange = this.mMedia.parseContentRange(this.mRequest, headers);
+          const contentRange = this.parseRemoteDownloadRange(headers);
           MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Content range parsed for URL: ${this.mRequest.url}. Range: ${JSON.stringify(contentRange)}, Headers: ${JSON.stringify(headers)}}`);
 
-          this.mContent = await this.mMedia.createContentByRange(contentRange);
+          this.mContent = await this.mMedia.createContentAt(contentRange.location);
           if ( this.isAborted ) {
             throw new Error(`Loader aborted after content creation`);
           }
 
-          this.mWriter = this.mContent.createWriter();
-          MCLogger.info(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Content created for URL: ${this.mRequest.url} with range: ${JSON.stringify(contentRange)}, isTemp: ${this.mContent?.isTemp}`);
+          this.mCommitRequired =
+            !this.mRequest.rangeHeader && this.mMedia.totalLength === Number.MAX_SAFE_INTEGER;
+          this.mCommitted = false;
 
-          // 如果不是临时内容则立即通知父类 onPrepared, 否则等待临时内容下载完成后再通知父类;
-          if ( !this.mContent.isTemp ) {
-            MCLogger.info(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Content ready. Invoking onPrepared`);
-            this.onPrepared(this.mContent, contentRange);
-          }
-          else {
-            MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Temporary content detected, waiting for full download`);
-          }
+          this.mWriter = this.mContent.createWriter();
+          MCLogger.info(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Content created for URL: ${this.mRequest.url} with range: ${JSON.stringify(contentRange)}, commitRequired: ${this.mCommitRequired}`);
+
+          MCLogger.info(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Content ready. Invoking onPrepared`);
+          this.onPrepared(this.mContent, contentRange);
         }
         catch (error) {
           MCLogger.error(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Error processing headers for URL: ${this.mRequest.url} - ${(error as Error).message}. Stack trace: ${error.stack}`);
@@ -165,7 +163,7 @@ export class MCMediaRemoteContentLoader extends MCMediaContentLoader {
         return;
       }
 
-      if ( !this.mContent || !this.mContent.isTemp ) {
+      if ( !this.mContent || !this.mCommitRequired ) {
         return;
       }
 
@@ -174,15 +172,13 @@ export class MCMediaRemoteContentLoader extends MCMediaContentLoader {
           throw new Error(`Expected 200 status code, but got ${res.statusCode}`);
         }
 
-        await this.mMedia.finalize(this.mContent); // 临时内容下载完成, 交付转为正式内容;
-        MCLogger.info(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Temporary content finalized and stored for URL: ${this.mRequest.url}`);
+        await this.mMedia.commitContent(this.mContent);
+        this.mCommitted = true;
+        MCLogger.info(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Content committed for URL: ${this.mRequest.url}`);
 
         if ( this.isAborted ) {
-          throw new Error(`Loader aborted after copying temporary content`);
+          throw new Error(`Loader aborted after committing content`);
         }
-
-        const range = new MCRange(this.mContent.contentOffset, this.mContent.length);
-        this.onPrepared(this.mContent, range); // 临时内容下载完成, 通知父类 onPrepared;
       }
       catch (error) {
         MCLogger.error(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Error during onComplete for URL: ${this.mRequest.url} - ${error.message}. Stack trace: ${error.stack}`);
@@ -217,17 +213,54 @@ export class MCMediaRemoteContentLoader extends MCMediaContentLoader {
         MCLogger.warn(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Error closing writer for request: ${this.mRequest.url} - ${(error as Error).message}. Stack trace: ${error.stack}`);
       }
 
-      if (content.isTemp) {
-        MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Destroying temporary content`);
+      if ( this.mCommitRequired && !this.mCommitted ) {
+        MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Discarding uncommitted content`);
         try {
-          await this.mMedia.destroy(content);
-          MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Temporary content destroyed successfully`);
+          await this.mMedia.discardContent(content);
+          MCLogger.debug(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Uncommitted content discarded successfully`);
         }
         catch (error) {
-          MCLogger.warn(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Error destroying temporary content for request: ${this.mRequest.url} - ${(error as Error).message}. Stack trace: ${error.stack}`);
+          MCLogger.warn(MCLogModule.MCMediaContentLoader, () => `[clientId: ${this.clientId}_${this.loaderId}] [Remote] Error discarding content for request: ${this.mRequest.url} - ${(error as Error).message}. Stack trace: ${error.stack}`);
         }
       }
     }
+  }
+
+  /**
+   * 首包响应 → 缓存读写范围。
+   * 206：校验 Content-Range 与请求一致；200 整包：使用 IMCMedia.totalLength（未知时为 MAX）。
+   */
+  private parseRemoteDownloadRange(responseHeaders: MCDownloadResponseHeaders): MCRange {
+    const request = this.mRequest;
+    const media = this.mMedia;
+    const requestRangeHeader = request.rangeHeader;
+    const requestRange = requestRangeHeader ? parseRequestRange(requestRangeHeader) : undefined;
+    if ( requestRange ) {
+      if ( !media.byteRangeAccessSupported ) {
+        throw new Error(`Byte range access is not supported for the requested content. Request range: ${JSON.stringify(requestRange)}`);
+      }
+
+      const contentType = responseHeaders['content-type'];
+      if ( contentType && contentType != media.contentType ) {
+        throw new Error(`Invalid server response: Mismatched content type. Expected: ${media.contentType}, Actual: ${contentType}, Request: ${JSON.stringify(request)}`);
+      }
+
+      const contentRangeHeader = responseHeaders['content-range'];
+      if ( contentRangeHeader === undefined ) {
+        throw new Error(`Response headers missing 'content-range' for the given request. Request: ${JSON.stringify(request)}, Response Headers: ${JSON.stringify(responseHeaders)}`);
+      }
+
+      const contentRange = parseResponseContentRange(contentRangeHeader);
+      const requestContentRange = generateResponseContentRange(requestRange, media.totalLength);
+
+      if ( requestContentRange.rangeStart !== contentRange.rangeStart ||
+           requestContentRange.rangeEnd !== contentRange.rangeEnd ||
+           requestContentRange.size !== contentRange.size ) {
+        throw new Error(`Invalid server response: Mismatched content range. Expected: ${JSON.stringify(requestContentRange)}, Actual: ${JSON.stringify(contentRange)}, Request: ${JSON.stringify(request)}`);
+      }
+      return new MCRange(contentRange.rangeStart, contentRange.rangeEnd + 1 - contentRange.rangeStart);
+    }
+    return new MCRange(0, media.totalLength);
   }
 
   // 确保操作按顺序串行执行
