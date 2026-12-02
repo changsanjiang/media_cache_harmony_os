@@ -29,7 +29,7 @@ ohpm i @sj/mediacache
 ```json
 {
   "dependencies": {
-    "@sj/mediacache": "^1.2.1"
+    "@sj/mediacache": "^1.2.2"
   }
 }
 ```

@@ -1,3 +1,6 @@
+#### [v1.2.2] 2026/11/29
+- 优化 HTTP 传输：接收缓冲区;
+
 #### [v1.2.1] 2026/01/12
 - Add CORS header to HTTP responses
 
