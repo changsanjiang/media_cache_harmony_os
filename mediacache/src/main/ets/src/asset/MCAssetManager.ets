@@ -210,7 +210,7 @@ export class MCAssetManager implements IMCAssetManager {
 
   isAssetInUse(assetId: string): boolean {
     const asset = this.mAssetMap.get(assetId);
-    // readwriteCount 由 MCMediaHttpSession / MCRequestScope 等维护
+    // readwriteCount 由 MCAssetDataFetcher / MCRequestScope 等维护
     return asset !== undefined && asset.readwriteCount > 0;
   }
 

@@ -19,5 +19,5 @@ The library SHALL resolve an inbound `requestTarget` to an `IMCDataFetcher` in a
 #### Scenario: mc_proxy play request
 
 - **WHEN** `requestTarget` starts with the standard proxy prefix after optional based-proxy conversion
-- **THEN** the router SHALL return `MCMediaHttpSession` bound to the resolved asset
+- **THEN** the router SHALL return `MCAssetDataFetcher` bound to the resolved asset
 

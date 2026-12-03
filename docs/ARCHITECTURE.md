@@ -27,6 +27,7 @@ flowchart TB
   subgraph biz [业务]
     AM[MCAssetManager]
     FA[FILE / HLS / Dash Asset]
+    ADF[MCAssetDataFetcher]
     PF[PrefetchManager]
     EX[ExportManager]
     VR[VirtualResourceManager]
@@ -39,11 +40,13 @@ flowchart TB
 
   MC --> TCP
   TCP --> Conn --> Resp
-  Resp --> AM
+  Resp --> ADF
   Resp --> EX
   Resp --> VR
-  AM --> FA --> Med
-  Resp --> DF
+  AM --> FA
+  ADF --> FA
+  FA --> Med
+  ADF --> DF
   Med --> DF --> CL
   PF --> AM
   EX --> Med
@@ -65,9 +68,8 @@ src/
 │   ├── MCHttpProxyRouter.ets            # proxyPath → IMCDataFetcher
 │   ├── MCHttpWireFormat.ets             # 响应头 / 错误 / chunked
 │   └── MCHttpResponseAdapter.ets        # Fetcher → IMCHttpResponse 适配
-├── session/
-│   └── MCMediaHttpSession.ets    # 播放 HTTP 会话（Asset → Media）
 ├── asset/                        # 资产（一次点播 / 一个播放列表树）
+│   ├── MCAssetDataFetcher.ets    # 播放 HTTP 请求（Asset → Media）
 │   ├── MCAssetManager.ets
 │   ├── MCAssetProxyUtils.ets
 │   ├── MCAssetCapabilityRegistry.ets
@@ -104,7 +106,7 @@ src/
 | `MCHttpRequest` / `MCHttpReceiveBuffer` | 解析 GET/HEAD、半包/粘包 |
 | `MCHttpConnectionRegistry` | 活动 TCP 连接注册表 |
 | `MCHttpConnectionSession` | 单连接读写调度、`pumpResponseBody` + `enqueueIoTask` 串行写 socket |
-| `MCHttpProxyRouter` | 路径 → `MCMediaHttpSession` / Virtual Fetcher |
+| `MCHttpProxyRouter` | 路径 → `MCAssetDataFetcher` / Virtual Fetcher |
 | `MCHttpWireFormat` | 200/206/400/500 线格式与 chunked |
 | `MCHttpResponseAdapter` | 适配 `IMCDataFetcher`（契约仍为 `IMCHttpResponse`） |
 
@@ -114,7 +116,7 @@ HTTP 路由前缀（`MCConsts`）：
 
 | 路径前缀 | 含义 | 数据来源 |
 |----------|------|----------|
-| `/mc_proxy` | 远程 URL 边播边缓存 | `MCAssetManager` → `MCMediaHttpSession` |
+| `/mc_proxy` | 远程 URL 边播边缓存 | `MCAssetManager` → `MCAssetDataFetcher` |
 | `/mc_based_proxy` | DASH 相对路径（先转为标准 proxy path） | 同上 |
 | `/mc_dir_proxy` | 已导出目录离线播放 | `MCAssetExportManager` → `MCLocal*Asset` |
 | `/mc_virtual_proxy` | 虚拟资源 | `MCVirtualResourceManager` |
@@ -123,7 +125,7 @@ HTTP 路由前缀（`MCConsts`）：
 
 - **`MCAssetManager`**：`getAssetByProxyPath` 解析代理路径 → 按 `MCAssetType` 懒创建 `FILEAsset` / `HLSAsset` / `DashAsset`，内存中单例 per `assetId`；磁盘目录由 `MCAssetDirectoryManager` 管理。
 - **`MCAssetProxyUtils`**：原始 URL → `assetType`、`assetId`、完整 `proxyUrl`；DASH 的 `based_proxy` 路径转换。
-- **`session/MCMediaHttpSession`**：播放会话 `IMCDataFetcher` → `getMediaByProxyPath` → `MCMediaDataFetcher`。
+- **`MCAssetDataFetcher`**：播放 `IMCDataFetcher` → `getMediaByProxyPath` → `MCMediaDataFetcher`。
 - **`cachemgr/MCAssetCacheManager`**：个数、时长、总大小、磁盘预警、pin、删除缓存。
 - **`cachestate/`**：`MCAssetStateRepository`（pinned）、`MCAssetAccessLogRepository`（清理依据）。
 
@@ -177,8 +179,8 @@ classDiagram
   FILEAsset --> IMCMedia : 1
   HLSAsset --> IMCMedia : N
   DashAsset --> IMCMedia : N
-  MCMediaHttpSession ..> IMCAsset
-  MCMediaHttpSession --> MCMediaDataFetcher
+  MCAssetDataFetcher ..> IMCAsset
+  MCAssetDataFetcher --> MCMediaDataFetcher
   MCMediaDataFetcher ..> IMCMedia
   MCHttpResponseAdapter --> IMCDataFetcher
 ```
@@ -194,7 +196,7 @@ MCTcpSocketServer → MCHttpConnectionRegistry → MCHttpConnectionSession → M
     ↓
 MCAssetManager.getAssetByProxyPath → FILEAsset | HLSAsset | DashAsset
     ↓
-MCMediaHttpSession → getMediaByProxyPath → MCMediaDataFetcher
+MCAssetDataFetcher → getMediaByProxyPath → MCMediaDataFetcher
     ↓
 MCMedia.fetch(Range) → LocalLoader + HttpLoader（落盘，可走 encryption handler）
     ↓
@@ -221,7 +223,7 @@ MCHttpWireFormat 组 200/206 → ConnectionSession 流式 send
 ## 设计不变式（重构后）
 
 1. 代理路径必须先解析 **Asset**，再 **Media**；字节只经 `IMCMedia` 与 ContentLoader 读写。
-2. 播放请求使用 **`MCMediaHttpSession`**（`session/`）作为唯一 HTTP 会话 Fetcher。
+2. 播放请求使用 **`MCAssetDataFetcher`**（`asset/`）作为唯一 Asset 侧 HTTP Fetcher。
 3. 预取/导出经 **`MCAssetCapabilityRegistry`** 分发，能力矩阵以 `defines/MCAssetCapabilities` 为准（DASH：可播可预取，不可导出/本地目录播）。
 4. 预取/导出持有 Asset 引用使用 **`MCRequestScope.withAsset`**。
 5. 淘汰经 **`MCCachePolicy.canEvict`**：`readwriteCount > 0` 或 pin 的 Asset 本轮不删盘。
@@ -241,14 +243,14 @@ MCHttpWireFormat 组 200/206 → ConnectionSession 流式 send
 1. **单例 + 内存 Map**：`MCAssetManager`、`MCAssetExportManager`、`MCVirtualResourceManager` 缓存活跃对象。
 2. **`enqueueTask` 串行 Promise**：同一资产上的操作排队，降低并发写盘竞态。
 3. **`MCReadwriteReference`**：播放/预取期间 retain，清理前 `abort`；与 `onAssetReadwrite` 联动。
-4. **Fetcher 链**：`MCHttpResponseAdapter` → `MCMediaHttpSession` → `MCMediaDataFetcher` → `MCMediaContentLoader`，统一中止与 Range 续传。
+4. **Fetcher 链**：`MCHttpResponseAdapter` → `MCAssetDataFetcher` → `MCMediaDataFetcher` → `MCMediaContentLoader`，统一中止与 Range 续传。
 
 ## 按任务推荐阅读顺序
 
 | 任务 | 阅读顺序 |
 |------|----------|
 | 整体 API | `MCMediaCache.ets` |
-| HTTP 接到缓存 | `MCHttpResponseAdapter` → `MCMediaHttpSession` → `MCMediaDataFetcher` |
+| HTTP 接到缓存 | `MCHttpResponseAdapter` → `MCAssetDataFetcher` → `MCMediaDataFetcher` |
 | 单文件 MP4 | `FILEAsset` → `MCMedia` → `MCMediaRemoteContentLoader` |
 | HLS | `HLSAsset` → `HLSParser.proxy` → `HLSProxyUtils` |
 | DASH | `DashAsset` → `DashProxyUtils` → `MCConsts`（DASH 路径占位） |

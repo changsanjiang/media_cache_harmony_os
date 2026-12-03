@@ -7,13 +7,14 @@ import { MCMediaDataFetcher } from '../media/MCMediaDataFetcher';
 import MCLogger from '../utils/MCLogger';
 
 /**
- * 一次代理 HTTP 请求的会话层：Asset → Media → {@link MCMediaDataFetcher}。
+ * Asset 侧播放数据获取：一次代理 HTTP 请求绑定一个 {@link IMCAsset}，内部经
+ * {@link IMCAsset.getMediaByProxyPath} 落到 {@link MCMediaDataFetcher}。
  *
  * 生命周期：构造时 `asset.readwriteRetain()`，在 `done()` / `abort()` 时 release 一次。
  *
- * @see MCHttpResponseAdapter 对 `/mc_proxy`、`/mc_dir_proxy` 使用本类
+ * @see MCHttpProxyRouter 对 `/mc_proxy`、`/mc_dir_proxy` 使用本类
  */
-export class MCMediaHttpSession implements IMCDataFetcher {
+export class MCAssetDataFetcher implements IMCDataFetcher {
   private mClientId: number;
   private mRequest: IMCDataRequest;
   private mAsset: IMCAsset;
@@ -31,9 +32,9 @@ export class MCMediaHttpSession implements IMCDataFetcher {
     this.mClientId = clientId;
     this.mAsset = asset;
     this.mRequest = request;
-    // 与 MCRequestScope 相同：会话存活期间计入 in-use，防止淘汰
+    // 与 MCRequestScope 相同：请求存活期间计入 in-use，防止淘汰
     asset.readwriteRetain();
-    MCLogger.info(MCLogModule.MCMediaHttpSession, () => `[clientId: ${this.mClientId}] Created HTTP session. Request: ${JSON.stringify(this.mRequest)}`);
+    MCLogger.info(MCLogModule.MCAssetDataFetcher, () => `[clientId: ${this.mClientId}] Created fetcher for asset. Request: ${JSON.stringify(this.mRequest)}`);
   }
 
   get isReady(): boolean {
@@ -62,7 +63,7 @@ export class MCMediaHttpSession implements IMCDataFetcher {
 
   /** 按 proxyPath 解析 Media，生成 HTTP 响应头（含 Range/长度）。 */
   async prepare(): Promise<IMCHttpResponseHeaders> {
-    MCLogger.info(MCLogModule.MCMediaHttpSession, () => `[clientId: ${this.mClientId}] Starting preparation: ${JSON.stringify(this.mRequest)}`);
+    MCLogger.info(MCLogModule.MCAssetDataFetcher, () => `[clientId: ${this.mClientId}] Starting preparation for asset request: ${JSON.stringify(this.mRequest)}`);
     try {
       const media = await this.mAsset.getMediaByProxyPath(this.mRequest.requestTarget);
       if ( this.mAborted ) {
@@ -81,7 +82,7 @@ export class MCMediaHttpSession implements IMCDataFetcher {
       return responseHeaders;
     }
     catch (error) {
-      MCLogger.error(MCLogModule.MCMediaHttpSession, () => `[clientId: ${this.mClientId}] Prepare failed: ${(error as Error).message}`);
+      MCLogger.error(MCLogModule.MCAssetDataFetcher, () => `[clientId: ${this.mClientId}] Prepare failed: ${(error as Error).message}`);
       this.onError(error as Error);
       throw this.mError ?? error as Error;
     }
@@ -117,7 +118,7 @@ export class MCMediaHttpSession implements IMCDataFetcher {
       return;
     }
     this.mAborted = true;
-    this.mError = error ?? new Error(`HTTP session aborted`);
+    this.mError = error ?? new Error(`Fetcher was aborted`);
 
     const fetcher = this.mMediaDataFetcher;
     if ( fetcher ) {

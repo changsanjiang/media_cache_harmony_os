@@ -3,7 +3,7 @@ import { IMCAsset } from '../defines/IMCAsset';
 /**
  * 在一次预取/导出等操作中配对 Asset 的 readwriteRetain / readwriteRelease。
  *
- * 与播放路径中 {@link MCMediaHttpSession} 内的 retain 规则一致，供 {@link MCCachePolicy} 判断 in-use。
+ * 与播放路径中 {@link MCAssetDataFetcher} 内的 retain 规则一致，供 {@link MCCachePolicy} 判断 in-use。
  */
 export class MCRequestScope {
   private mAsset: IMCAsset;

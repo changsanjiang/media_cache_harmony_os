@@ -11,7 +11,7 @@ export enum MCLogModule {
   MCMediaContent = 'MCMediaContent',
   MCMediaContentLoader = 'MCMediaContentLoader',
   MCMediaDataFetcher = 'MCMediaDataFetcher',
-  MCMediaHttpSession = 'MCMediaHttpSession',
+  MCAssetDataFetcher = 'MCAssetDataFetcher',
   MCAssetAccessLogRepository = 'MCAssetAccessLogRepository',
   MCAssetStateRepository = 'MCAssetStateRepository',
   MCAssetCacheManager = 'MCAssetCacheManager',

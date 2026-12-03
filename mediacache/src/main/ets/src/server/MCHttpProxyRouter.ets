@@ -5,7 +5,7 @@ import { MCAssetManager } from '../asset/MCAssetManager';
 import { MCAssetProxyUtils } from '../asset/MCAssetProxyUtils';
 import { MCAssetExportManager } from '../exporter/MCAssetExportManager';
 import { MCVirtualResourceManager } from '../virtual/MCVirtualResourceManager';
-import { MCMediaHttpSession } from '../session/MCMediaHttpSession';
+import { MCAssetDataFetcher } from '../asset/MCAssetDataFetcher';
 import MCConsts from '../utils/MCConsts';
 import MCLogger from '../utils/MCLogger';
 
@@ -22,11 +22,11 @@ export class MCHttpProxyRouter {
 
     if (requestTarget.startsWith(MCConsts.ROUTE_PATH_PROXY_URL)) {
       const asset = await MCAssetManager.getInstance().getAssetByProxyPath(requestTarget);
-      return new MCMediaHttpSession(clientId, asset, dataRequest);
+      return new MCAssetDataFetcher(clientId, asset, dataRequest);
     }
     if (requestTarget.startsWith(MCConsts.ROUTE_PATH_PROXY_DIR)) {
       const asset = await MCAssetExportManager.getInstance().getAssetByProxyPath(requestTarget);
-      return new MCMediaHttpSession(clientId, asset, dataRequest);
+      return new MCAssetDataFetcher(clientId, asset, dataRequest);
     }
     if (requestTarget.startsWith(MCConsts.ROUTE_PATH_PROXY_VIRTUAL)) {
       return MCVirtualResourceManager.getInstance().fetch(clientId, dataRequest);
